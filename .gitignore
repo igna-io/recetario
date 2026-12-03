@@ -1,0 +1,21 @@
+node_modules/
+.next/
+.vercel/
+.env*
+!.env.example
+*.tsbuildinfo
+test-results/
+playwright-report/
+supabase/.temp/
+supabase/.branches/
+private/
+.private/
+.DS_Store
+.vercel
+
+# Private backup/export and signing artifacts
+backups/
+exports/
+*.dump
+*.backup
+supabase/signing_keys.json

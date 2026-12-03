@@ -1,0 +1,104 @@
+begin;
+set local search_path=public,extensions;
+create extension if not exists pgtap with schema extensions;
+select extensions.no_plan();
+insert into auth.users(id,email) values
+ ('10000000-0000-4000-8000-000000000001','cook-one@example.invalid'),
+ ('10000000-0000-4000-8000-000000000002','cook-two@example.invalid'),
+ ('10000000-0000-4000-8000-000000000003','stranger@example.invalid');
+insert into public.household_members(household_id,user_id,display_name) values
+ ('30000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','First cook'),
+ ('30000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','Second cook');
+insert into public.oauth_clients(client_id,name,audience,redirect_uris) values ('test-client','Test client','https://cookbook.example/api/mcp',array['https://client.example/callback']);
+set local role authenticated;
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000001","role":"authenticated","aud":"authenticated"}',true);
+select extensions.ok(public.cookbook_can_access('30000000-0000-4000-8000-000000000001',true),'invited browser member can edit');
+select extensions.is(public.actor_context()->>'name','First cook','actor name derives from membership');
+select extensions.ok(not has_table_privilege('authenticated','public.recipes','INSERT'),'direct recipe inserts forbidden');
+select extensions.ok(not has_table_privilege('authenticated','public.recipe_versions','UPDATE'),'immutable snapshots cannot be overwritten');
+select extensions.ok(not has_table_privilege('authenticated','public.cooking_notes','DELETE'),'journal cannot be deleted through direct API');
+select extensions.ok(not has_table_privilege('authenticated','public.write_receipts','SELECT'),'receipt internals not exposed');
+select set_config('test.recipe_id',public.cookbook_save_recipe('30000000-0000-4000-8000-000000000001',
+ '{"title":"Family soup","body":"Use [Grandma’s method][grandma].","tags":["Soup"],"sources":[{"id":"grandma","name":"Grandma","text":"Original family instructions"}],"idempotencyKey":"recipe-key-0001"}')->>'id',true);
+select extensions.is((select count(*)::integer from public.recipes),1,'recipe saves durably');
+select extensions.is((select author_name from public.recipe_versions limit 1),'First cook','authorship is authenticated');
+select extensions.is((public.cookbook_save_recipe('30000000-0000-4000-8000-000000000001',
+ '{"title":"Family soup","body":"Use [Grandma’s method][grandma].","tags":["Soup"],"sources":[{"id":"grandma","name":"Grandma","text":"Original family instructions"}],"idempotencyKey":"recipe-key-0001"}')->>'id'),current_setting('test.recipe_id'),'same request replays original result');
+select extensions.is((select count(*)::integer from public.recipe_versions),1,'retry does not duplicate history');
+select extensions.throws_ok($$select public.cookbook_save_recipe('30000000-0000-4000-8000-000000000001','{"title":"Different","body":"Other","tags":[],"sources":[],"idempotencyKey":"recipe-key-0001"}')$$,'23505',null,'reusing key with different content conflicts');
+select extensions.throws_ok($$select public.cookbook_save_recipe('30000000-0000-4000-8000-000000000001','{"title":"Invalid","body":"[Missing][lost]","tags":[],"sources":[],"idempotencyKey":"invalid-citation"}')$$,'22023',null,'database rejects dangling citations');
+select extensions.throws_ok($$select public.cookbook_save_recipe('30000000-0000-4000-8000-000000000001','{"title":"Invalid","body":"Text","tags":[],"sources":[],"authorId":"forged","idempotencyKey":"forged-author-key"}')$$,'22023',null,'database rejects forged identity');
+select extensions.throws_ok($$select public.cookbook_save_recipe('30000000-0000-4000-8000-000000000001','{"title":"Invalid","body":"Text","tags":[],"sources":[{"id":"a","name":"A"},{"id":"a","name":"B"}],"idempotencyKey":"duplicate-sources"}')$$,'22023',null,'database rejects duplicate source IDs');
+select extensions.ok(not (public.cookbook_get_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id')))#>'{recipe,sources,0}' ? 'text'),'default recipe read omits source text');
+select extensions.is(public.cookbook_get_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'sourceIds',jsonb_build_array('grandma')))#>>'{recipe,sources,0,text}','Original family instructions','requested source includes its text');
+select extensions.throws_ok($$select public.cookbook_get_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'sourceIds',jsonb_build_array('missing')))$$,'22023',null,'unknown source ID rejected');
+select set_config('test.note_id',public.cookbook_add_note('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'body','Tried [Grandma][grandma], use less salt next time.','recipeVersion',1,'cookedOn','2026-11-30','idempotencyKey','note-key-000001'))->>'id',true);
+select extensions.is((select recipe_version from public.cooking_notes limit 1),1,'note is linked to the cooked recipe version');
+select extensions.is((select sources->0->>'text' from public.cooking_notes limit 1),'Original family instructions','note snapshots source text');
+select extensions.is((select current_version from public.recipes where id=current_setting('test.recipe_id')::uuid),1,'journal note does not change canonical recipe');
+select extensions.is(public.cookbook_add_note('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'body','Tried [Grandma][grandma], use less salt next time.','recipeVersion',1,'cookedOn','2026-11-30','idempotencyKey','note-key-000001'))->>'id',current_setting('test.note_id'),'journal retries do not duplicate entries');
+select extensions.throws_ok($$select public.cookbook_add_note('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'body','[Missing][lost]','idempotencyKey','note-missing-source'))$$,'22023',null,'note citation must refer to recipe version sources');
+select extensions.throws_ok($$select public.cookbook_add_note('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'body','[Grandma][grandma]','sourceIds','[]'::jsonb,'idempotencyKey','note-empty-selection'))$$,'22023',null,'explicit source selection must include cited sources');
+select extensions.lives_ok($$select public.cookbook_save_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'expectedVersion',1,'title','Family soup','body','Less salt; [method][grandma].','tags','["soup"]'::jsonb,'sources','[{"id":"grandma","name":"Grandma"}]'::jsonb,'idempotencyKey','edit-version-two'))$$,'intentional edit creates a new recipe version');
+select extensions.is((select sources->0->>'text' from public.recipe_versions where version=2),'Original family instructions','metadata-only edit preserves omitted source text');
+select extensions.is((select count(*)::integer from public.recipe_versions),2,'prior version is retained');
+select extensions.throws_ok($$select public.cookbook_save_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'expectedVersion',1,'title','Stale','body','Other','tags','[]'::jsonb,'sources','[]'::jsonb,'idempotencyKey','stale-version-key'))$$,'40001',null,'stale agent/browser edit cannot overwrite partner changes');
+select extensions.lives_ok($$select public.cookbook_save_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'expectedVersion',2,'title','Family soup','body','Final [method][grandma].','tags','["soup"]'::jsonb,'sources','[{"id":"grandma","name":"Grandma","text":"Revised family instructions"}]'::jsonb,'idempotencyKey','edit-version-three'))$$,'source excerpt can be deliberately revised');
+select extensions.is((select sources->0->>'text' from public.cooking_notes where id=current_setting('test.note_id')::uuid),'Original family instructions','source edits do not rewrite historical note attribution');
+select extensions.is(public.cookbook_get_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'version',1,'sourceIds',jsonb_build_array('grandma')))#>>'{recipe,sources,0,text}','Original family instructions','old version retains original source excerpt');
+select extensions.is(jsonb_array_length(public.cookbook_history('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id')))->'versions'),3,'history returns all saved revisions');
+select extensions.is(jsonb_array_length(public.cookbook_export('30000000-0000-4000-8000-000000000001')#>'{recipes,0,versions}'),3,'complete export includes all versions');
+select extensions.is(public.cookbook_export('30000000-0000-4000-8000-000000000001')#>>'{recipes,0,notes,0,sources,0,text}','Original family instructions','export includes note source snapshots');
+select set_config('test.unknown_note_id',public.cookbook_add_note('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'body','Smoky paprika worked with [Grandma][grandma].','idempotencyKey','unknown-version-note'))->>'id',true);
+select extensions.lives_ok($$select public.cookbook_save_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'expectedVersion',3,'title','Family soup','body','Our own method.','tags','["soup"]'::jsonb,'sources','[]'::jsonb,'idempotencyKey','remove-source-recipe'))$$,'source may be removed from a later version');
+select extensions.ok((select recipe_version is null from public.cooking_notes where id=current_setting('test.unknown_note_id')::uuid),'source snapshot does not invent a cooked version');
+select extensions.is((select sources->0->>'text' from public.cooking_notes where id=current_setting('test.unknown_note_id')::uuid),'Revised family instructions','removed source remains available in note attribution');
+select extensions.lives_ok($$select public.cookbook_get_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'sourceIds',jsonb_build_array('grandma')))$$,'agent can request source text retained only in journal');
+select extensions.is(jsonb_array_length(public.cookbook_search('30000000-0000-4000-8000-000000000001','{"query":"smoky paprika"}')->'recipes'),1,'search finds a cooking note keyword');
+select extensions.is(jsonb_array_length(public.cookbook_search('30000000-0000-4000-8000-000000000001','{"query":"Grandma"}')->'recipes'),1,'search finds historical note source attribution');
+do $$begin
+  for i in 1..31 loop
+    perform public.cookbook_save_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('title','Pagination '||i,'body','Cook it','tags','["test"]'::jsonb,'sources','[]'::jsonb,'idempotencyKey','pagination-key-'||i));
+    perform public.cookbook_add_note('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'body','Journal entry '||i,'idempotencyKey','note-pagination-'||i));
+  end loop;
+end$$;
+select extensions.is(jsonb_array_length(public.cookbook_search('30000000-0000-4000-8000-000000000001','{"query":"Pagination"}')->'recipes'),30,'search page is bounded');
+select extensions.is((public.cookbook_search('30000000-0000-4000-8000-000000000001','{"query":"Pagination"}')->>'nextCursor')::integer,30,'search supplies next cursor');
+select extensions.is(jsonb_array_length(public.cookbook_search('30000000-0000-4000-8000-000000000001','{"query":"Pagination","cursor":30}')->'recipes'),1,'second search page contains remaining recipe');
+select extensions.is(jsonb_array_length(public.cookbook_search('30000000-0000-4000-8000-000000000001','{"tag":"soup"}')->'recipes'),1,'tag filter finds recipe');
+select extensions.is(jsonb_array_length(public.cookbook_get_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id')))->'notes'),30,'journal page is bounded');
+select extensions.is(jsonb_array_length(public.cookbook_get_recipe('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'notesCursor',30))->'notes'),3,'remaining journal entries accessible');
+select extensions.is((select count(*)::integer from public.cooking_notes where recipe_version is null),32,'unspecified cooked recipe version remains unknown');
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000002","role":"authenticated","aud":"authenticated"}',true);
+select extensions.is((select count(*)::integer from public.recipes),32,'second spouse sees the same book');
+select extensions.is(public.cookbook_add_note('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'body','Partner note','idempotencyKey','partner-note-001'))->>'authorName','Second cook','partner writes have their own attribution');
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000003","role":"authenticated","aud":"authenticated"}',true);
+select extensions.is((select count(*)::integer from public.recipes),0,'uninvited user cannot read tables');
+select extensions.throws_ok($$select public.cookbook_search('30000000-0000-4000-8000-000000000001','{}')$$,'42501',null,'uninvited user cannot read via RPC');
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000001","role":"authenticated","aud":"authenticated"}',true);
+select public.set_app_grant('test-client',true,false);
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000001","role":"authenticated","client_id":"test-client","aud":"https://cookbook.example/api/mcp"}',true);
+select extensions.ok(public.cookbook_can_access('30000000-0000-4000-8000-000000000001'),'registered MCP grant can read');
+select extensions.ok(not public.cookbook_can_access('30000000-0000-4000-8000-000000000001',true),'read-only MCP grant cannot write');
+select extensions.throws_ok($$select public.set_app_grant('test-client',true,true)$$,'42501',null,'MCP cannot elevate its own grant');
+select extensions.throws_ok($$select public.cookbook_add_note('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'body','Forbidden','idempotencyKey','mcp-no-write-key'))$$,'42501',null,'write RPC checks MCP permission');
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000001","role":"authenticated","client_id":"test-client","aud":"https://wrong.example/api/mcp"}',true);
+select extensions.ok(not public.cookbook_can_access('30000000-0000-4000-8000-000000000001'),'wrong audience fails database authorization');
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000001","role":"authenticated","aud":"authenticated"}',true);
+select public.set_app_grant('test-client',true,true);
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000001","role":"authenticated","client_id":"test-client","aud":"https://cookbook.example/api/mcp"}',true);
+select extensions.lives_ok($$select public.cookbook_add_note('30000000-0000-4000-8000-000000000001',jsonb_build_object('recipeId',current_setting('test.recipe_id'),'body','Agent note','idempotencyKey','mcp-write-key-001'))$$,'write-enabled MCP persists note');
+reset role;
+update public.app_grants set revoked_at=now();
+set local role authenticated;
+select extensions.ok(not public.cookbook_can_access('30000000-0000-4000-8000-000000000001'),'revoked grant stops already-issued MCP token');
+reset role;
+update public.household_members set active=false where user_id='10000000-0000-4000-8000-000000000002';
+set local role authenticated;
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000002","role":"authenticated","aud":"authenticated"}',true);
+select extensions.ok(not public.cookbook_can_access('30000000-0000-4000-8000-000000000001'),'removed membership stops browser access');
+reset role;
+select extensions.is(public.custom_access_token_hook('{"client_id":"test-client","claims":{"aud":"authenticated"}}')#>>'{claims,aud}','https://cookbook.example/api/mcp','OAuth hook binds registered clients to resource audience');
+select extensions.is(public.custom_access_token_hook('{"claims":{"aud":"authenticated"}}')#>>'{claims,aud}','authenticated','OAuth hook leaves browser audience intact');
+select * from extensions.finish();
+rollback;

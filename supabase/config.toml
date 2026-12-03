@@ -1,0 +1,108 @@
+# Isolated local development only. Hosted instances configure their own Auth settings.
+project_id = "recetario"
+
+[api]
+enabled = true
+port = 56521
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[api.tls]
+enabled = false
+
+[db]
+port = 56522
+shadow_port = 56520
+major_version = 17
+health_timeout = "2m"
+
+[db.pooler]
+enabled = false
+port = 56529
+pool_mode = "transaction"
+default_pool_size = 20
+max_client_conn = 100
+
+[db.migrations]
+enabled = true
+schema_paths = []
+
+[db.seed]
+enabled = false
+sql_paths = []
+
+[realtime]
+enabled = false
+
+[studio]
+enabled = false
+port = 56523
+api_url = "http://127.0.0.1"
+
+[inbucket]
+enabled = true
+port = 56524
+
+[storage]
+enabled = false
+file_size_limit = "50MiB"
+
+[auth]
+enabled = true
+site_url = "http://127.0.0.1:3050"
+additional_redirect_urls = ["http://127.0.0.1:3050/auth/callback"]
+jwt_expiry = 3600
+# Generated once by npm run setup:local; never commit private signing material.
+signing_keys_path = "../.private/local-signing-keys.json"
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 10
+enable_signup = false
+enable_anonymous_sign_ins = false
+enable_manual_linking = false
+minimum_password_length = 12
+password_requirements = ""
+
+[auth.rate_limit]
+email_sent = 2
+sms_sent = 30
+anonymous_users = 30
+token_refresh = 150
+sign_in_sign_ups = 30
+token_verifications = 30
+web3 = 30
+
+[auth.email]
+# CLI 2.78.1 maps this to email/password provider enablement. Public account
+# creation stays disabled by auth.enable_signup=false above.
+enable_signup = true
+double_confirm_changes = true
+enable_confirmations = false
+secure_password_change = false
+max_frequency = "1s"
+otp_length = 6
+otp_expiry = 3600
+
+[auth.sms]
+enable_signup = false
+enable_confirmations = false
+
+[auth.hook.custom_access_token]
+enabled = true
+uri = "pg-functions://postgres/public/custom_access_token_hook"
+
+[auth.oauth_server]
+enabled = true
+authorization_url_path = "/oauth/consent"
+allow_dynamic_registration = true
+
+[edge_runtime]
+enabled = false
+policy = "per_worker"
+inspector_port = 56528
+deno_version = 2
+
+[analytics]
+enabled = false
+port = 56527
+backend = "postgres"

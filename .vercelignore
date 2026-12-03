@@ -1,0 +1,18 @@
+.git/
+.next/
+node_modules/
+.private/
+private/
+.env*
+*.tsbuildinfo
+test-results/
+playwright-report/
+supabase/.temp/
+supabase/.branches/
+
+# Private backup/export and signing artifacts
+backups/
+exports/
+*.dump
+*.backup
+supabase/signing_keys.json

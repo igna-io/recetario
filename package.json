@@ -1,0 +1,61 @@
+{
+  "name": "recetario",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1 --port 3050",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1 --port 3050",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test && npm run build",
+    "test:db": "node scripts/local-cli.mjs test",
+    "test:integration": "node --env-file=.env.local scripts/smoke-local.mjs",
+    "setup:local": "node scripts/setup-local.mjs",
+    "test:integration:server": "node scripts/run-integration.mjs",
+    "test:provision": "node --env-file=.env.local scripts/test-provision.mjs",
+    "stop:local": "node scripts/local-cli.mjs stop",
+    "supabase": "node scripts/supabase.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@supabase/ssr": "0.12.7",
+    "@supabase/supabase-js": "2.117.2",
+    "class-variance-authority": "0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "1.49.0",
+    "mcp-handler": "2.1.1",
+    "next": "16.5.0",
+    "radix-ui": "1.6.7",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "server-only": "0.0.1",
+    "tailwind-merge": "^3.3.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.3",
+    "@types/node": "26.6.3",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "node": "24.21.0",
+    "tailwindcss": "4.3.3",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12"
+  },
+  "license": "MIT",
+  "description": "A private household cookbook with a minimal website, recipe history, and MCP tools for your agents.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/igna-io/recetario.git"
+  },
+  "bugs": {
+    "url": "https://github.com/igna-io/recetario/issues"
+  }
+}
