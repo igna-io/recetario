@@ -14,6 +14,12 @@ const origin = process.env.APP_ORIGIN;
 assert.equal(supabaseUrl, 'http://127.0.0.1:56521', 'Only the isolated local Supabase on 56521 is allowed.');
 assert.equal(origin, 'http://127.0.0.1:3050', 'Only the local cookbook on 3050 is allowed.');
 assert.ok(publicKey && adminKey, 'Local Supabase credentials are required.');
+const anonymous = createClient(supabaseUrl, publicKey, { auth: { persistSession: false, autoRefreshToken: false } });
+const signup = await anonymous.auth.signUp({ email: `recetario-signup-${randomUUID()}@example.test`, password: randomBytes(24).toString('base64url') });
+assert.equal(signup.error?.code, 'signup_disabled', 'Anonymous email signup remains disabled while invited users can sign in');
+assert.equal(signup.data.user, null, 'A rejected signup creates no user');
+assert.equal(signup.data.session, null, 'A rejected signup grants no session');
+console.log('PASS: Anonymous signup is disabled.');
 const admin = createClient(supabaseUrl, adminKey, { auth: { persistSession: false, autoRefreshToken: false } });
 function checked(result, operation) {
   if (result.error) throw new Error(`${operation}: ${result.error.code || result.error.status || 'failed'}`);
