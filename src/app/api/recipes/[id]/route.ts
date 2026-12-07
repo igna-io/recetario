@@ -8,6 +8,6 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const actor = await requireActor(request);
     const { id } = await context.params;
     const params = new URL(request.url).searchParams;
-    return getRecipe(getRecipeSchema.parse({ recipeId: id, version: params.has('version') ? Number(params.get('version')) : undefined, notesCursor: params.has('notesCursor') ? Number(params.get('notesCursor')) : undefined, sourceIds: params.has('sourceIds') ? params.get('sourceIds')!.split(',').filter(Boolean) : undefined }), actor, { includeAllSourceText: !actor.clientId });
+    return getRecipe(getRecipeSchema.parse({ recipeId: id, version: params.has('version') ? Number(params.get('version')) : undefined, notesCursor: params.has('notesCursor') ? Number(params.get('notesCursor')) : undefined, sourceIds: params.has('sourceIds') ? params.get('sourceIds')!.split(',').filter(Boolean) : undefined, locale: params.get('locale') || undefined, translationRevision: params.has('translationRevision') ? Number(params.get('translationRevision')) : undefined }), actor, { includeAllSourceText: !actor.clientId });
   });
 }

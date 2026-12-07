@@ -38,7 +38,27 @@ const jwks = await jsonResponse(await fetch(`${supabaseUrl}/auth/v1/.well-known/
 assert.ok(jwks.keys.some(key => key.alg === 'ES256' || key.alg === 'RS256'), 'Asymmetric signing required for openid');
 const metadata = await jsonResponse(await fetch(`${origin}/.well-known/oauth-protected-resource/api/mcp`), 'MCP metadata');
 assert.equal(metadata.resource, `${origin}/api/mcp`);
+assert.equal(metadata.resource_name, process.env.NEXT_PUBLIC_BOOK_NAME?.trim() || 'Recetario', 'Discovery uses only the configured public book name');
 assert.deepEqual(metadata.authorization_servers, [discovery.issuer]);
+for (const [locale, title, password, connect] of [
+  ['en', 'Our recipe book.', 'Password', 'Connect your agent.'],
+  ['es', 'Nuestro recetario.', 'Contraseña', 'Conecta tu agente.'],
+  ['pt-BR', 'Nosso livro de receitas.', 'Senha', 'Conecte seu agente.'],
+]) {
+  const headers = { cookie: `recetario_locale=${locale}` };
+  const login = await fetch(`${origin}/login`, { headers });
+  assert.equal(login.status, 200, `Login renders in ${locale}`);
+  const html = await login.text();
+  assert.ok(html.includes(`<html lang="${locale}">`), 'Server-rendered document language follows locale cookie');
+  assert.ok(html.includes(title) && html.includes(password), 'Login title and password label are localized');
+  assert.equal((html.match(/type="password"/g) || []).length, 1, 'Locale does not duplicate sign-in controls');
+  assert.equal((html.match(/aria-pressed="true"/g) || []).length, 1, 'One interface language is selected');
+  const consent = await fetch(`${origin}/oauth/consent`, { headers });
+  assert.equal(consent.status, 200);
+  const consentHtml = await consent.text();
+  assert.ok(consentHtml.includes(`<html lang="${locale}">`) && consentHtml.includes(connect), 'Consent shell uses the same interface locale');
+}
+console.log('PASS: EN/ES/PT-BR server-rendered login and consent language controls.');
 
 const knownUsers = [];
 for (let page = 1; ; page++) {
@@ -86,6 +106,10 @@ const outsider = await browserFor(members[2]);
 checked(await admin.from('app_grants').delete().eq('household_id', householdId).in('user_id', members.slice(0, 2).map(member => member.userId)), 'Reset synthetic grants');
 const emptyConnections = await jsonResponse(await fetch(`${origin}/api/connections`, { headers: { cookie: sam.cookie() } }), 'Read empty connections');
 assert.equal(emptyConnections.connections.length, 0, 'Unconnected pre-registered clients are not shown');
+for (const locale of ['es', 'pt-BR', 'en']) {
+  const sameSession = await jsonResponse(await fetch(`${origin}/api/connections`, { headers: { cookie: `${sam.cookie()}; recetario_locale=${locale}` } }), 'Switch locale without recreating session');
+  assert.equal(sameSession.connections.length, 0, 'Locale choice preserves the signed-in session and its grants');
+}
 const publicClient = await registerDynamicClient(discovery, callback, 'Public dynamic smoke', 'none');
 const confidentialClient = await registerDynamicClient(discovery, callback, 'Confidential dynamic smoke', 'client_secret_post');
 for (const dynamic of [publicClient, confidentialClient]) {
@@ -158,12 +182,12 @@ async function tool(name, input, token, errorCode) {
   }
 }
 const catalog = await mcp('tools/list', {});
-assert.equal(catalog.result.tools.length, 5);
+assert.equal(catalog.result.tools.length, 6);
 await mcp('tools/call', { name: 'search_recipes', arguments: {} }, undefined, 401);
 await tool('search_recipes', {}, confidentialTokens.access_token);
 const sources = [{ id: 'family-card', name: 'Family recipe card (test)', text: '1 cup lentils; simmer 25 min; salt to taste.', contribution: 'Original ingredients and timing.' }];
 const idempotencyKey = randomUUID();
-const draft = { title: 'Family lentil soup · test', description: 'A comforting paprika lunch for two.', background: 'From our test [family card][family-card], with turmeric added at the table.', body: '## Ingredients\n- 1 cup lentils\n- Salt to taste\n\n## Method\nSimmer for 25 minutes. [Family card][family-card]', tags: ['soup'], sources, idempotencyKey };
+const draft = { title: 'Family lentil soup · test', originalLanguage: 'en', description: 'A comforting paprika lunch for two.', background: 'From our test [family card][family-card], with turmeric added at the table.', body: '## Ingredients\n- 1 cup lentils\n- Salt to taste\n\n## Method\nSimmer for 25 minutes. [Family card][family-card]', tags: ['soup'], sources, idempotencyKey };
 // This stays far below the byte limit while exceeding the collection budget.
 const malformed = await mcp('tools/call', { name: 'save_recipe', arguments: { ...draft, tags: Array(2_000).fill(0) } }, samTokens.access_token);
 assert.equal(malformed.result?.isError, true, 'Oversized malformed collections return a tool error');
@@ -197,6 +221,7 @@ const latest = await tool('get_recipe', { recipeId: saved.id }, samTokens.access
 assert.equal(latest.currentVersion, 2); assert.equal(latest.notes.length, 1); assert.equal(latest.recipe.authorName, 'Alex');
 assert.equal(latest.recipe.description, draft.description, 'Omitted description survives an older-client edit');
 assert.equal(latest.recipe.background, draft.background, 'Omitted background survives an older-client edit');
+assert.equal(latest.recipe.originalLanguage, 'en', 'Omitted language survives an older-client edit');
 assert.equal(latest.provenance.createdById, sam.member.userId);
 assert.equal(latest.provenance.createdByName, 'Sam');
 assert.equal(latest.provenance.updatedById, alex.member.userId);
@@ -219,7 +244,83 @@ for (const query of ['paprika', 'turmeric']) {
   const otherTag = await tool('search_recipes', { query, tag: 'nonexistent-smoke-tag' }, alexTokens.access_token);
   assert.equal(otherTag.recipes.length, 0, 'Tag filtering combines with text search');
 }
-console.log('PASS: Five tools, authored descriptions/background, older-client preservation, provenance, combined tag search, source history, cooking notes, idempotent writes, and stale-write rejection.');
+console.log('PASS: Original tool compatibility, descriptions/background, provenance, combined tag search, source history, notes, idempotent writes, and stale-write rejection.');
+
+// Saved translations belong to one immutable recipe revision, never to its sources.
+const translationInput = { recipeId: saved.id, recipeVersion: 2, locale: 'es', expectedTranslationRevision: 0, title: 'Sopa de lentejas de prueba', description: 'Una sopa de lentejas.', background: 'De la [tarjeta familiar][family-card].', body: '## Ingredientes\n- 1 taza de lentejas\n- Sal al gusto\n\nCocinar durante 30 minutos. [Tarjeta familiar][family-card]', idempotencyKey: randomUUID() };
+const translated = await tool('save_recipe_translation', translationInput, samTokens.access_token);
+assert.equal(translated.translationRevision, 1);
+assert.deepEqual(await tool('save_recipe_translation', translationInput, samTokens.access_token), translated, 'Translation retry is idempotent');
+const spanish = await tool('get_recipe', { recipeId: saved.id, locale: 'es', sourceIds: ['family-card'] }, alexTokens.access_token);
+assert.equal(spanish.translationStatus, 'available'); assert.equal(spanish.translation.title, translationInput.title);
+assert.equal(spanish.recipe.body, latest.recipe.body, 'Translation never replaces canonical recipe text');
+assert.equal(spanish.recipe.sources[0].text, sources[0].text, 'Translation never rewrites original source text');
+const missing = await tool('get_recipe', { recipeId: saved.id, locale: 'pt-BR' }, samTokens.access_token);
+assert.equal(missing.translationStatus, 'missing'); assert.equal(missing.translation, null);
+const correctedTranslation = { ...translationInput, expectedTranslationRevision: 1, description: 'Una corrección de prueba', idempotencyKey: randomUUID() };
+assert.equal((await tool('save_recipe_translation', correctedTranslation, alexTokens.access_token)).translationRevision, 2);
+await tool('save_recipe_translation', { ...translationInput, idempotencyKey: randomUUID() }, samTokens.access_token, 'translation_conflict');
+const translationHistory = await tool('get_recipe_history', { recipeId: saved.id, translationFor: { version: 2, locale: 'es' } }, samTokens.access_token);
+assert.equal(translationHistory.translations.length, 2);
+const previousTranslation = await tool('get_recipe', { recipeId: saved.id, version: 2, locale: 'es', translationRevision: 1 }, samTokens.access_token);
+assert.equal(previousTranslation.translation.description, translationInput.description);
+assert.equal(previousTranslation.currentVersion, 2, 'Translation corrections never advance recipe revisions');
+
+// Branch from version 1 although the base is already version 2; preserve source
+// snapshots and origin-note links without copying the base journal.
+const variantMarker = `altitude-${randomUUID()}`;
+const variantDraft = { ...legacyDraft, title: `High altitude test ${variantMarker}`, body: `${draft.body}\n\nAt altitude simmer for 40 minutes. [Original cooking note](#note-${note.id})`, sources: sources.map(({ text: _text, ...source }) => source), variationOf: { recipeId: saved.id, version: 1 }, variationName: 'High altitude oven', idempotencyKey: randomUUID() };
+const variant = await tool('save_recipe', variantDraft, alexTokens.access_token);
+assert.equal(variant.version, 1); assert.notEqual(variant.id, saved.id);
+const branched = await tool('get_recipe', { recipeId: variant.id, sourceIds: ['family-card'] }, samTokens.access_token);
+assert.deepEqual(branched.derivedFrom, { recipeId: saved.id, version: 1 });
+assert.equal(branched.family.defaultRecipeId, saved.id); assert.equal(branched.family.variations.length, 2);
+assert.equal(branched.notes.length, 0, 'Forks do not copy the original cooking journal');
+assert.equal(branched.recipe.sources[0].text, sources[0].text, 'Fork inherits source text from the selected historical snapshot');
+assert.ok(branched.recipe.body.includes(`/recipes/${saved.id}#note-${note.id}`), 'Forked note links explicitly retain their original recipe context');
+await tool('save_recipe', { ...legacyDraft, recipeId: saved.id, expectedVersion: 2, idempotencyKey: randomUUID() }, samTokens.access_token, 'scope_required');
+const grouped = await tool('search_recipes', { query: variantMarker, groupByDish: true, locale: 'es' }, samTokens.access_token);
+assert.equal(grouped.recipes.length, 1, 'A sibling-only match produces one grouped dish');
+assert.ok(grouped.recipes[0].matchingVariations.some(item => item.id === variant.id));
+
+const variantTranslation = { recipeId: variant.id, recipeVersion: 1, locale: 'pt-BR', expectedTranslationRevision: 0, title: 'Sopa em altitude', description: '', background: 'Da [receita da família][family-card].', body: 'Cozinhe 40 minutos em altitude. [Receita da família][family-card]', variationName: 'Forno em altitude', idempotencyKey: randomUUID() };
+await tool('save_recipe_translation', variantTranslation, samTokens.access_token);
+const portuguese = await tool('get_recipe', { recipeId: variant.id, locale: 'pt-BR' }, alexTokens.access_token);
+assert.equal(portuguese.translation.variationName, 'Forno em altitude');
+assert.equal(portuguese.family.variations.find(item => item.id === variant.id).translatedName, 'Forno em altitude');
+const baseBody = `${latest.recipe.body}\n\nRest for 5 minutes.`;
+const variantBody = `${branched.recipe.body}\n\nRest for 7 minutes at altitude.`;
+const multiEdit = { ...legacyDraft, body: baseBody, recipeId: saved.id, expectedVersion: 2, confirmedScope: { recipeIds: [saved.id, variant.id] }, additionalUpdates: [{ title: branched.recipe.title, body: variantBody, tags: branched.recipe.tags, sources: branched.recipe.sources, recipeId: variant.id, expectedVersion: 1 }], idempotencyKey: randomUUID() };
+const changed = await tool('save_recipe', multiEdit, samTokens.access_token);
+assert.equal(changed.version, 3); assert.equal(changed.updates.length, 2);
+assert.deepEqual(await tool('save_recipe', multiEdit, samTokens.access_token), changed, 'Atomic batch retry creates no duplicate revisions');
+const changedBase = await tool('get_recipe', { recipeId: saved.id, locale: 'es' }, samTokens.access_token);
+const changedVariant = await tool('get_recipe', { recipeId: variant.id, locale: 'pt-BR' }, alexTokens.access_token);
+assert.equal(changedBase.recipe.body, baseBody); assert.equal(changedVariant.recipe.body, variantBody);
+assert.equal(changedBase.translationStatus, 'stale'); assert.equal(changedBase.translation, null);
+assert.equal(changedVariant.translationStatus, 'stale'); assert.equal(changedVariant.translation, null);
+assert.equal(changedBase.notes.length, 1); assert.equal(changedVariant.notes.length, 0);
+await tool('save_recipe', { ...multiEdit, expectedVersion: 3, idempotencyKey: randomUUID() }, samTokens.access_token, 'version_conflict');
+assert.equal((await tool('get_recipe', { recipeId: saved.id }, samTokens.access_token)).currentVersion, 3, 'One stale target rolls the entire batch back');
+assert.equal((await tool('get_recipe', { recipeId: saved.id, version: 2, locale: 'es' }, samTokens.access_token)).translation.translationRevision, 2, 'Older translations remain readable on their exact recipe version');
+const browserTranslation = await jsonResponse(await fetch(`${origin}/api/recipes/${variant.id}?version=1&locale=pt-BR`, { headers: { cookie: sam.cookie() } }), 'Read translated browser recipe');
+assert.equal(browserTranslation.translation.variationName, 'Forno em altitude');
+const browserHistory = await jsonResponse(await fetch(`${origin}/api/recipes/${variant.id}/history?version=1&locale=pt-BR`, { headers: { cookie: sam.cookie() } }), 'Read browser translation history');
+assert.equal(browserHistory.translations.length, 1);
+const exported = await jsonResponse(await fetch(`${origin}/api/export`, { headers: { cookie: sam.cookie() } }), 'Export complete local household');
+assert.equal(exported.schemaVersion, 2);
+assert.ok(exported.families.some(family => family.defaultRecipeId === saved.id));
+const exportedBase = exported.recipes.find(recipe => recipe.id === saved.id);
+const exportedVariant = exported.recipes.find(recipe => recipe.id === variant.id);
+assert.equal(exportedBase.translations.length, 2); assert.equal(exportedBase.notes.length, 1);
+assert.equal(exportedVariant.translations.length, 1); assert.equal(exportedVariant.notes.length, 0);
+assert.equal(exportedBase.versions[0].sources[0].text, sources[0].text);
+const inaccessible = await fetch(`${origin}/api/recipes/${variant.id}?locale=pt-BR`, { headers: { cookie: outsider.cookie() } });
+assert.equal(inaccessible.status, 403, 'Translations and family metadata remain household-private');
+checked(await admin.from('app_grants').update({ can_write: false }).eq('household_id', householdId).eq('user_id', alex.member.userId).eq('client_id', registered.client_id), 'Restrict synthetic client to read-only');
+await tool('save_recipe_translation', { ...variantTranslation, expectedTranslationRevision: 1, idempotencyKey: randomUUID() }, alexTokens.access_token, 'forbidden');
+checked(await admin.from('app_grants').update({ can_write: true }).eq('household_id', householdId).eq('user_id', alex.member.userId).eq('client_id', registered.client_id), 'Restore synthetic client grant');
+console.log('PASS: Six tools; exact-revision translations and corrections; historical source forks; explicit scoped atomic variation edits; localized labels; stale fallback; browser reads and translation write isolation.');
 
 const refreshed = await jsonResponse(await fetch(discovery.token_endpoint, tokenRequest(publicClient, { grant_type: 'refresh_token', refresh_token: samTokens.refresh_token, resource: `${origin}/api/mcp` })), 'Refresh OAuth token');
 await tool('get_recipe', { recipeId: saved.id }, refreshed.access_token);

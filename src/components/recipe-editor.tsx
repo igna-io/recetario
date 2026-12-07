@@ -1,93 +1,82 @@
 'use client';
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Plus, X, Link as LinkIcon } from 'lucide-react';
-import type { RecipeVersion, Source } from '@/lib/contracts';
-import { getCitationIds } from '@/lib/citations';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from '@/components/ui/dialog';
-import { readResponse, RequestError } from './api';
+import { Plus } from 'lucide-react';
+import type { RecipeDetail, RecipeFamily, RecipeVersion } from '@/lib/contracts';
+import { useLocale } from './locale-provider';
+import { RecipeFields, recipeDraft, draftContent, type RecipeDraft } from './recipe-fields';
+import { Button } from './ui/button';
+import { Checkbox } from './ui/checkbox';
+import { Input } from './ui/input';
+import { Label } from './ui/label';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from './ui/dialog';
+import { readResponse, RequestError, errorMessage } from './api';
 
-export function RecipeEditor({ recipe, disabled = false }: { recipe?: RecipeVersion; disabled?: boolean }) {
-  const router = useRouter();
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState(recipe?.title || '');
-  const [description, setDescription] = useState(recipe?.description || '');
-  const [background, setBackground] = useState(recipe?.background || '');
-  const [body, setBody] = useState(recipe?.body || '## Ingredients\n\n\n## Method\n\n');
-  const [tags, setTags] = useState(recipe?.tags.join(', ') || '');
-  const [sources, setSources] = useState<Source[]>(recipe?.sources || []);
-  const [error, setError] = useState('');
-  const [conflict, setConflict] = useState(false);
-  const [busy, setBusy] = useState(false);
+interface EditDraft { recipe: RecipeVersion; draft: RecipeDraft; reviewed: boolean }
+export function RecipeEditor({ recipe, family, variationName, variationOf, disabled = false }: { recipe?: RecipeVersion; family?: RecipeFamily | null; variationName?: string | null; variationOf?: RecipeVersion; disabled?: boolean }) {
+  const { t, locale } = useLocale(); const router = useRouter();
+  const [open, setOpen] = useState(false); const [step, setStep] = useState<'scope' | 'edit'>(recipe ? 'scope' : 'edit');
+  const [selected, setSelected] = useState<string[]>(recipe ? [recipe.id] : []);
+  const [drafts, setDrafts] = useState<Record<string, EditDraft>>({}); const [active, setActive] = useState(recipe?.id || '');
+  const [createdDraft, setCreatedDraft] = useState(() => {
+    const initial = recipeDraft(variationOf);
+    if (!variationOf) initial.originalLanguage = locale;
+    return initial;
+  });
+  const [newName, setNewName] = useState(''); const [error, setError] = useState(''); const [conflict, setConflict] = useState(false); const [busy, setBusy] = useState(false);
   const request = useRef<{ fingerprint: string; key: string } | null>(null);
-  const bodyRef = useRef<HTMLTextAreaElement>(null);
-  const backgroundRef = useRef<HTMLTextAreaElement>(null);
-  const [citationTarget, setCitationTarget] = useState<'body' | 'background'>('body');
-  function updateSource(index: number, patch: Partial<Source>) {
-    setSources(previous => previous.map((source, i) => i === index ? { ...source, ...patch } : source));
-  }
-  function insertCitation(source: Source) {
-    const text = citationTarget === 'background' ? background : body;
-    const element = citationTarget === 'background' ? backgroundRef.current : bodyRef.current;
-    const start = element?.selectionStart ?? text.length;
-    const end = element?.selectionEnd ?? start;
-    const label = source.name.replace(/[\[\]\\]/g, '') || 'Source';
-    const citation = `[${label}][${source.id}]`;
-    const updated = text.slice(0, start) + citation + text.slice(end);
-    if (citationTarget === 'background') setBackground(updated); else setBody(updated);
-    requestAnimationFrame(() => { element?.focus(); element?.setSelectionRange(start + citation.length, start + citation.length); });
-  }
-  function removeSource(index: number) {
-    if (getCitationIds(`${body}\n\n${background}`).includes(sources[index].id)) { setError('Remove this source’s references from the recipe and background before removing the source.'); return; }
-    setSources(previous => previous.filter((_, i) => i !== index)); setError('');
+  const choices = family?.variations || (recipe ? [{ id: recipe.id, name: variationName || t('Original'), currentVersion: recipe.version }] : []);
+  const nameFor = (id: string) => { const item = choices.find(item => item.id === id); return (item && 'translatedName' in item && item.translatedName) || (item?.name === 'Original' ? t('Original') : item?.name) || t('Original'); };
+  async function continueToEdit() {
+    if (!selected.length) return;
+    setBusy(true); setError('');
+    try {
+      const loaded = await Promise.all(selected.filter(id => !drafts[id]).map(async id => {
+        const detail = await readResponse<RecipeDetail>(await fetch(`/api/recipes/${id}`, { cache: 'no-store' }));
+        return [id, { recipe: detail.recipe, draft: recipeDraft(detail.recipe), reviewed: false }] as const;
+      }));
+      setDrafts(previous => ({ ...previous, ...Object.fromEntries(loaded) })); setActive(selected[0]); setStep('edit');
+    } catch (cause) { setError(errorMessage(cause, t, 'Could not load the selected variations.')); }
+    finally { setBusy(false); }
   }
   async function save(event: React.FormEvent) {
-    event.preventDefault(); setBusy(true); setError(''); setConflict(false);
-    const data = {
-      ...(recipe ? { recipeId: recipe.id, expectedVersion: recipe.version } : {}),
-      title: title.trim(), description: description.trim(), background, body, tags: Array.from(new Set(tags.split(',').map(tag => tag.trim()).filter(Boolean))),
-      sources: sources.map(source => ({ ...source, name: source.name.trim(), url: source.url?.trim() || undefined })),
-    };
+    event.preventDefault(); setError(''); setConflict(false);
+    if (recipe) {
+      const incomplete = selected.find(id => !drafts[id]?.draft.title.trim() || !drafts[id]?.draft.body.trim() || drafts[id]?.draft.sources.some(source => !source.name.trim()));
+      if (incomplete) { setActive(incomplete); setError(t('Add a recipe name, instructions, and a name for every source.')); return; }
+    }
+    const updates = selected.map(id => ({ ...draftContent(drafts[id].draft), recipeId: id, expectedVersion: drafts[id].recipe.version }));
+    const data = recipe ? { ...updates[0], confirmedScope: { recipeIds: selected }, additionalUpdates: updates.slice(1) }
+      : { ...draftContent(createdDraft), ...(variationOf ? { variationOf: { recipeId: variationOf.id, version: variationOf.version }, variationName: newName.trim() } : {}) };
     const fingerprint = JSON.stringify(data);
     if (request.current?.fingerprint !== fingerprint) request.current = { fingerprint, key: crypto.randomUUID() };
+    setBusy(true);
     try {
       const saved = await readResponse<{ id: string; version: number }>(await fetch('/api/recipes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, idempotencyKey: request.current.key }) }));
-      setOpen(false); router.push(`/recipes/${saved.id}`); router.refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save the recipe. Your draft is still here.');
-      setConflict(cause instanceof RequestError && cause.status === 409);
-    } finally { setBusy(false); }
+      setOpen(false); setDrafts({}); request.current = null; router.push(`/recipes/${recipe?.id || saved.id}`); router.refresh();
+    } catch (cause) { setError(errorMessage(cause, t, 'Could not save the recipe. Your drafts are still here.')); setConflict(cause instanceof RequestError && cause.status === 409); }
+    finally { setBusy(false); }
   }
-  return <Dialog open={open} onOpenChange={setOpen}>
-    <DialogTrigger asChild><Button variant={recipe ? 'ghost' : 'default'} disabled={disabled}>{!recipe && <Plus size={15} aria-hidden="true" />}{recipe ? 'Edit recipe' : 'Add recipe'}</Button></DialogTrigger>
-    <DialogContent className="editor-dialog" onInteractOutside={event => { if (busy) event.preventDefault(); }} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}>
-      <DialogHeader><DialogTitle>{recipe ? 'Make it our own' : 'A new recipe'}</DialogTitle><DialogDescription>{recipe ? 'Save a new version. Earlier recipes and cooking notes stay in the book.' : 'Start with a recipe you love—or one you want to try.'}</DialogDescription></DialogHeader>
-      <form className="editor-form" onSubmit={save}>
-        <div className="field"><Label htmlFor="recipe-title">Recipe name</Label><Input id="recipe-title" value={title} onChange={event => setTitle(event.target.value)} required maxLength={200} placeholder="Sunday pizza" autoComplete="off" /></div>
-        <div className="field"><Label htmlFor="recipe-description">Short description <span className="muted font-normal">(optional)</span></Label><Textarea id="recipe-description" value={description} onChange={event => setDescription(event.target.value)} rows={2} maxLength={280} placeholder="An overnight dough with an airy crust, made for a slow weekend." /><p className="field-hint">A sentence to help us find it in the book. Up to 280 characters.</p></div>
-        <div className="field"><Label htmlFor="recipe-body">Ingredients & method</Label><Textarea ref={bodyRef} id="recipe-body" value={body} onFocus={() => setCitationTarget('body')} onChange={event => setBody(event.target.value)} required maxLength={60000} className="editor-body" /><p className="field-hint">Use headings, lists, tables, and simple Markdown. Add source references below.</p></div>
-        <div className="field"><Label htmlFor="recipe-background">Background <span className="muted font-normal">(optional)</span></Label><Textarea ref={backgroundRef} id="recipe-background" value={background} onFocus={() => setCitationTarget('background')} onChange={event => setBackground(event.target.value)} rows={5} maxLength={10000} className="editor-background" placeholder="Where this recipe comes from, what inspired it, or how we adapted it." /><p className="field-hint">Markdown and source references work here too. Up to 10,000 characters.</p></div>
-        <div className="field"><Label htmlFor="recipe-tags">Tags <span className="muted font-normal">(optional)</span></Label><Input id="recipe-tags" value={tags} onChange={event => setTags(event.target.value)} placeholder="pizza, weekend, to try" /><p className="field-hint">Separate tags with commas.</p></div>
-        <section aria-labelledby="editor-sources-heading">
-          <div className="source-editor-heading"><h3 id="editor-sources-heading" className="field-label">Sources & inspiration</h3><Button type="button" variant="outline" size="sm" onClick={() => setSources(previous => [...previous, { id: `source-${crypto.randomUUID().slice(0, 8)}`, name: '', contribution: '', url: '', text: '' }])}><Plus size={14} />Add source</Button></div>
-          {!sources.length && <p className="field-hint">A website, a family recipe, a book, or a technique you borrowed.</p>}
-          {sources.map((source, index) => <section key={source.id} className="source-editor" aria-label={`Source ${index + 1}`}>
-            <div className="source-editor-heading"><span className="small muted">Source {index + 1}</span><div className="flex gap-1"><Button type="button" variant="ghost" size="sm" onClick={() => insertCitation(source)} disabled={!source.name.trim()}><LinkIcon size={13} />{citationTarget === 'background' ? 'Reference in background' : 'Reference in recipe'}</Button><Button type="button" variant="ghost" size="icon-sm" onClick={() => removeSource(index)} aria-label={`Remove source ${index + 1}`}><X size={14} /></Button></div></div>
-            <div className="source-fields">
-              <div className="field"><Label htmlFor={`source-name-${source.id}`}>Name</Label><Input id={`source-name-${source.id}`} value={source.name} onChange={event => updateSource(index, { name: event.target.value })} required placeholder="The Dough Guy" /></div>
-              <div className="field"><Label htmlFor={`source-url-${source.id}`}>Link <span className="muted font-normal">(optional)</span></Label><Input id={`source-url-${source.id}`} type="url" value={source.url || ''} onChange={event => updateSource(index, { url: event.target.value })} placeholder="https://…" /></div>
-              <div className="field full"><Label htmlFor={`source-contribution-${source.id}`}>What we borrowed</Label><Input id={`source-contribution-${source.id}`} value={source.contribution || ''} onChange={event => updateSource(index, { contribution: event.target.value })} placeholder="Dough proportions and the overnight rest" /></div>
-              <details className="full"><summary className="small muted cursor-pointer">Original text or excerpt (optional)</summary><div className="field mt-3"><Label htmlFor={`source-text-${source.id}`} className="sr-only">Saved original text for source {index + 1}</Label><Textarea id={`source-text-${source.id}`} value={source.text || ''} onChange={event => updateSource(index, { text: event.target.value })} rows={5} placeholder="Keep the original instructions here for future reference." /></div></details>
-            </div>
-          </section>)}
-        </section>
-        {error && <div className="error-message" role="alert">{error}{conflict && recipe && <p className="mt-2">Your draft has been kept. <a href={`/recipes/${recipe.id}`} target="_blank" rel="noopener noreferrer" className="underline">Open the latest recipe in another tab</a> to compare before editing again.</p>}</div>}
-        <div className="editor-footer"><Button type="button" variant="ghost" onClick={() => setOpen(false)} disabled={busy}>Close</Button><Button type="submit" disabled={busy}>{busy ? 'Saving…' : recipe ? 'Save new version' : 'Save recipe'}</Button></div>
-      </form>
+  return <Dialog open={open} onOpenChange={value => {
+    if (busy) return;
+    setOpen(value);
+    if (value && recipe) setStep('scope');
+    if (value && !recipe && !variationOf && !createdDraft.title && !createdDraft.description && !createdDraft.body && !createdDraft.background && !createdDraft.tagsText && !createdDraft.sources.length) {
+      setCreatedDraft(previous => ({ ...previous, originalLanguage: locale }));
+    }
+  }}>
+    <DialogTrigger asChild><Button variant={recipe || variationOf ? 'ghost' : 'default'} disabled={disabled}>{!recipe && <Plus size={15} aria-hidden="true" />}{recipe ? t('Edit recipe') : variationOf ? t('Add variation') : t('Add recipe')}</Button></DialogTrigger>
+    <DialogContent className="editor-dialog" showCloseButton={!busy} onInteractOutside={event => { if (busy) event.preventDefault(); }} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}>
+      <DialogHeader><DialogTitle>{step === 'scope' ? t('Which variations should change?') : recipe ? t('Edit the selected recipes') : variationOf ? t('A new variation') : t('A new recipe')}</DialogTitle><DialogDescription>{step === 'scope' ? t('Choose every variation this cooking change applies to. Each keeps its own instructions.') : recipe ? t('Edit each original separately. Earlier revisions, notes, and sources stay in the book.') : variationOf ? t('Start from this recipe, then adapt it. Later edits will stay separate.') : t('Start with a recipe you love—or one you want to try.')}</DialogDescription></DialogHeader>
+      {step === 'scope' ? <div className="stack"><div className="scope-choices">{choices.map(choice => <label className="scope-choice" key={choice.id}><Checkbox checked={selected.includes(choice.id)} disabled={busy} onCheckedChange={checked => setSelected(previous => checked ? [...previous, choice.id] : previous.filter(id => id !== choice.id))} /><span>{nameFor(choice.id)}<small>{t('Revision {number}', { number: choice.currentVersion })}</small></span></label>)}</div>{error && <p className="error-message" role="alert">{error}</p>}<div className="editor-footer"><Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>{t('Close')}</Button><Button disabled={busy || !selected.length} onClick={continueToEdit}>{busy ? t('Loading…') : t('Continue')}</Button></div></div> : <form className="editor-form" onSubmit={save}>
+        {recipe && <><div className="edit-scope-summary"><span>{t('Applies to: {names}', { names: selected.map(nameFor).join(', ') })}</span><Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setStep('scope')}>{t('Change selection')}</Button></div>{selected.length > 1 && <nav className="draft-tabs" aria-label={t('Selected variations')}>{selected.map(id => <button key={id} type="button" aria-pressed={active === id} onClick={() => setActive(id)}>{nameFor(id)}{drafts[id]?.reviewed && <span aria-label={t('Reviewed')}> ✓</span>}</button>)}</nav>}<p className="field-hint">{t('Editing original: {name}', { name: nameFor(active) })}</p></>}
+        {variationOf && <div className="field"><Label htmlFor="variation-name">{t('Variation name')}</Label><Input id="variation-name" value={newName} onChange={event => setNewName(event.target.value)} required maxLength={120} placeholder={t('For example, pressure cooker or high altitude')} /></div>}
+        {recipe && drafts[active] ? <RecipeFields key={active} prefix={`edit-${active}`} draft={drafts[active].draft} onChange={draft => setDrafts(previous => ({ ...previous, [active]: { ...previous[active], draft, reviewed: false } }))} /> : !recipe && <RecipeFields draft={createdDraft} onChange={setCreatedDraft} />}
+        {recipe && selected.length > 1 && drafts[active] && <label className="scope-choice"><Checkbox checked={drafts[active].reviewed} onCheckedChange={checked => setDrafts(previous => ({ ...previous, [active]: { ...previous[active], reviewed: checked === true } }))} /><span>{t('I reviewed the changes for {name}.', { name: nameFor(active) })}</span></label>}
+        {error && <div className="error-message" role="alert">{error}{conflict && <p className="mt-2">{t('Your drafts are kept. Open the latest recipes to compare before trying again.')}{selected.map(id => <a className="conflict-link" href={`/recipes/${id}`} target="_blank" rel="noopener noreferrer" key={id}>{nameFor(id)}</a>)}</p>}</div>}
+        {recipe && <p className="field-hint">{t('All selected changes save together. Saved translations will need an update.')}</p>}
+        <div className="editor-footer"><Button type="button" variant="ghost" onClick={() => setOpen(false)} disabled={busy}>{t('Close')}</Button><Button type="submit" disabled={busy || (Boolean(recipe) && selected.length > 1 && selected.some(id => !drafts[id]?.reviewed))}>{busy ? t('Saving…') : recipe ? t('Save changes') : variationOf ? t('Save variation') : t('Save recipe')}</Button></div>
+      </form>}
     </DialogContent>
   </Dialog>;
 }

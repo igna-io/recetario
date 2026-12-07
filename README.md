@@ -2,7 +2,7 @@
 
 A small, private recipe book that gets better every time you cook. Collect a family recipe or something you found online, keep its sources, and leave kitchen notes about what worked and what to try next.
 
-Recetario is a Next.js website and a five-tool MCP server backed by Supabase. Each household runs its own installation. Open-source code does not make anyone's cookbook public.
+Recetario is a Next.js website and a six-tool MCP server backed by Supabase. Each household runs its own installation. Open-source code does not make anyone's cookbook public.
 
 ## Try the design
 
@@ -41,12 +41,22 @@ The Supabase CLI and required service versions are pinned in the repository. Use
 ## Cook, annotate, refine
 
 - The collection shows descriptions, clickable tags, and who added and last edited each recipe.
-- A recipe's **Kitchen notes**, **Sources & inspiration**, and **History** open alongside it on landscape tablets and desktops, or in a sheet on smaller screens.
+- A recipe's **Kitchen notes**, **Sources & inspiration**, and **Edit history** open alongside it on landscape tablets and desktops, or in a sheet on smaller screens.
 - Notes record the cooking date when known, the author, and the saved date. Adding a note does not alter the recipe or its last editor.
-- Deliberate recipe edits create new versions. Earlier versions keep their original source text and citations.
+- Deliberate recipe edits create new revisions. Earlier revisions keep their original source text and citations.
 - Recipes can combine several sources. Each has a stable ID, name, optional URL, explanation of its contribution, and optional saved original text.
 
 Use **Insert reference** in the editor, or write `[Dough method][dough-source]` with a matching source ID. Source definitions are generated automatically. `[Successful batch](#note-NOTE_UUID)` opens a saved cooking note, including notes outside the first page. Notes retain their own source snapshots.
+
+## Languages and cooking variations
+
+Choose **English**, **Español**, or **Português** in the header. English is the default; your choice is remembered in this browser. Portuguese uses Brazilian wording. The interface and dates follow that preference, while original notes and source excerpts retain their saved wording.
+
+Recipe translations are saved representations of an exact recipe revision. Ask a connected agent to translate and save a recipe, or use **Copy translation request** to prepare that request. The application makes no model calls. Missing or outdated translations show a labelled original; **View original** is always available. **Correct translation** changes only that translation and retains its earlier revisions. Translating is not unit conversion or an opportunity to change cooking instructions.
+
+Use **Add variation** to adapt one dish for different equipment or conditions. Named buttons make the choices visible. Each variation starts from a specific saved recipe revision and keeps its own instructions, sources, notes, and edit history. The collection displays one entry for the dish; search can find any of its variations or translations.
+
+Every cooking edit asks which variations it applies to. Review a separate draft for each selected variation; changes save together or not at all if something has changed since you opened them. Nothing automatically propagates between variations. Agents follow the same scope-confirmation rule. The app does not calculate pressure-cooker or altitude adjustments.
 
 ## Connect your agent
 
@@ -58,7 +68,7 @@ Deploy a reachable installation using the [hosting guide](docs/HOSTING.md). In C
 
 Every member connects independently. Disconnecting a connection revokes that person's access for that client, including already-issued tokens. Anonymous client registration alone grants no cookbook access.
 
-The tools are `search_recipes`, `get_recipe`, `save_recipe`, `add_cooking_note`, and `get_recipe_history`. The [MCP guide](docs/MCP.md) covers source snapshots, descriptions, pagination, and safe edits. Your chat agent extracts online or family material; the application does not fetch arbitrary source URLs, run OCR, or call a language model.
+The tools are `search_recipes`, `get_recipe`, `save_recipe`, `add_cooking_note`, `get_recipe_history`, and `save_recipe_translation`. The [MCP guide](docs/MCP.md) covers source snapshots, translations, variations, pagination, and safe edits. Your chat agent extracts online or family material; the application does not fetch arbitrary source URLs, run OCR, or call a language model.
 
 ## Configuration
 
@@ -91,7 +101,7 @@ Database and integration tests require `npm run setup:local`. Integration tests 
 
 ## Privacy and backups
 
-Keep `.private`, environment files, signing keys, setup links, real cookbook screenshots, and exports out of Git and shared CI artifacts. The website's authenticated JSON download includes all recipe versions and saved source/note material. Keep exports somewhere private. It is not a full account backup and there is no JSON import tool yet; account/grant recovery also needs database and hosted-auth configuration backups.
+Keep `.private`, environment files, signing keys, setup links, real cookbook screenshots, and exports out of Git and shared CI artifacts. The website's authenticated JSON download includes all recipe revisions, variation relationships, translation revisions, and saved source/note material. Keep exports somewhere private. It is not a full account backup and there is no JSON import tool yet; account/grant recovery also needs database and hosted-auth configuration backups.
 
 See [SECURITY.md](SECURITY.md) for access boundaries and private vulnerability reporting. Keep public previews fictional and contributor environments separate from personal production data.
 
