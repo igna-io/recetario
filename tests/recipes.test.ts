@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getCitationIds, resolveSourceReferences, validateCitations } from '../src/lib/citations';
-import { addNoteSchema, getRecipeSchema, saveRecipeSchema } from '../src/lib/schemas';
+import { addNoteSchema, getRecipeSchema, historySchema, saveRecipeSchema, saveRecipeTranslationSchema, searchSchema } from '../src/lib/schemas';
 
 const recipe = { title: 'Family soup', body: 'Use the [family method][grandma].', tags: ['Soup', 'soup'], sources: [{ id: 'grandma', name: 'Grandma', text: 'Original instructions.' }], idempotencyKey: 'recipe-key-0001' };
 describe('recipe contracts and source attribution', () => {
@@ -50,5 +50,35 @@ describe('recipe contracts and source attribution', () => {
     expect(saveRecipeSchema.safeParse({ ...recipe, background: 'Inspired by [unknown][missing].' }).success).toBe(false);
     expect(saveRecipeSchema.safeParse({ ...recipe, description: 'x'.repeat(281) }).success).toBe(false);
     expect(saveRecipeSchema.safeParse({ ...recipe, background: 'x'.repeat(10001) }).success).toBe(false);
+  });
+  it('preserves the exact legacy parsed payload without adding locale, grouping or scope defaults', () => {
+    expect(saveRecipeSchema.parse(recipe)).toEqual({ ...recipe, tags: ['soup'] });
+    expect(searchSchema.parse({})).toEqual({});
+  });
+  it('requires an exact named source version for a new variation', () => {
+    const variationOf = { recipeId: '11111111-1111-4111-8111-111111111111', version: 2 };
+    expect(saveRecipeSchema.safeParse({ ...recipe, variationOf, variationName: 'High altitude' }).success).toBe(true);
+    expect(saveRecipeSchema.safeParse({ ...recipe, variationOf }).success).toBe(false);
+    expect(saveRecipeSchema.safeParse({ ...recipe, variationName: 'High altitude' }).success).toBe(false);
+    expect(saveRecipeSchema.safeParse({ ...recipe, variationOf, variationName: 'High altitude', recipeId: variationOf.recipeId, expectedVersion: 2 }).success).toBe(false);
+  });
+  it('requires confirmed scope to exactly match unique independently validated edits', () => {
+    const recipeId = '11111111-1111-4111-8111-111111111111';
+    const siblingId = '22222222-2222-4222-8222-222222222222';
+    const { idempotencyKey: _, ...content } = recipe;
+    const update = { ...content, recipeId: siblingId, expectedVersion: 2 };
+    const input = { ...recipe, recipeId, expectedVersion: 1, confirmedScope: { recipeIds: [recipeId, siblingId] }, additionalUpdates: [update] };
+    expect(saveRecipeSchema.safeParse(input).success).toBe(true);
+    expect(saveRecipeSchema.safeParse({ ...input, confirmedScope: { recipeIds: [recipeId] } }).success).toBe(false);
+    expect(saveRecipeSchema.safeParse({ ...input, additionalUpdates: [{ ...update, recipeId }] }).success).toBe(false);
+    expect(saveRecipeSchema.safeParse({ ...input, additionalUpdates: [{ ...update, body: '[Missing][lost]' }] }).success).toBe(false);
+    expect(saveRecipeSchema.safeParse({ ...input, confirmedScope: undefined }).success).toBe(false);
+  });
+  it('bounds translations and keeps them separate from canonical sources, authorship and cooking metadata', () => {
+    const input = { recipeId: '11111111-1111-4111-8111-111111111111', recipeVersion: 1, locale: 'pt-BR', expectedTranslationRevision: 0, title: 'Sopa', description: '', background: '', body: 'Cozinhe.', idempotencyKey: 'translation-0001' };
+    expect(saveRecipeTranslationSchema.parse(input)).toEqual(input);
+    for (const extra of [{ sources: [] }, { tags: [] }, { authorId: 'other' }, { locale: 'pt' }, { expectedTranslationRevision: -1 }, { description: 'x'.repeat(281) }]) expect(saveRecipeTranslationSchema.safeParse({ ...input, ...extra }).success).toBe(false);
+    expect(getRecipeSchema.safeParse({ recipeId: input.recipeId, translationRevision: 1 }).success).toBe(false);
+    expect(historySchema.safeParse({ recipeId: input.recipeId, translationFor: { version: 1, locale: 'pt-BR' } }).success).toBe(true);
   });
 });

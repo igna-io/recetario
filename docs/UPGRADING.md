@@ -13,6 +13,16 @@ Public contributions and personal production deployments are separate. A merged 
 
 The first public release uses fresh history. Do not merge a private repository's historical commits into the public project to establish ancestry. Keep environment values in private configuration; for an existing personal presentation, set the three `NEXT_PUBLIC_BOOK_*` settings before rebuilding.
 
+## 0.2.0: languages and variations
+
+Apply the new numbered migrations in order using the deployment checkout's explicitly selected database. Existing recipe IDs, immutable revisions, notes, sources, and accounts remain in place. Existing content languages are unknown until supplied; do not relabel historical recipes by guessing. Groups are created when someone adds their first variation. No recipe reimport or data reset is required.
+
+The JSON export includes new relationship and translation data. Preservation checks should compare every previously exported field and stored snapshot, allowing additive fields and new cooking activity. Retain the original backup and manifest privately.
+
+Old standalone MCP save payloads and old idempotent retries remain valid. Once a recipe belongs to a variation group, new edits require explicit `confirmedScope`. Refresh a connected agent's tool catalog to discover `save_recipe_translation` and the expanded schemas. The URL, OAuth clients, accounts, and grants do not change.
+
+If application code must be rolled back, keep the additive database schema and all newly saved content. Older applications will not show translations or group recipes, and grouped writes will require the updated client. Use the updated MCP client to edit grouped recipes until the new application is restored. Never drop the new tables or restore a pre-upgrade database to roll back the UI.
+
 ## Rollback
 
 Revert or roll back the application deployment. Do not restore an older database over notes or recipes added since the release. Database schema changes need a separately reviewed compatibility/rollback strategy; the initial Recetario release does not require a database migration for existing installations.

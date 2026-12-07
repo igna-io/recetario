@@ -66,7 +66,7 @@ try {
   const jwks = await jsonResponse(await fetch(`${supabaseUrl}/auth/v1/.well-known/jwks.json`), 'Signing keys');
   assert.ok(jwks.keys.some(key => ['ES256', 'RS256'].includes(key.alg)), 'Asymmetric OIDC signing key');
   const tools = await mcp('tools/list', {});
-  assert.equal(tools.result.tools.length, 5);
+  assert.equal(tools.result.tools.length, 6);
   await mcp('tools/call', { name: 'search_recipes', arguments: {} }, undefined, 401);
   assert.equal((await fetch(`${origin}/api/connections`)).status, 401, 'Anonymous app access denied');
 
@@ -170,9 +170,11 @@ try {
   if (userCreationAttempted && !userId) cleanupFailures.push('temporary auth user creation outcome unknown');
   if (clientCreationAttempted && !clientId) cleanupFailures.push('temporary OAuth client creation outcome unknown');
   if (userId) {
+    await cleanup('recipe_translations', () => admin.from('recipe_translations').delete().eq('household_id', householdId));
     await cleanup('write_receipts', () => admin.from('write_receipts').delete().eq('household_id', householdId).eq('user_id', userId));
     await cleanup('cooking_notes', () => admin.from('cooking_notes').delete().eq('household_id', householdId));
     await cleanup('recipe_versions', () => admin.from('recipe_versions').delete().eq('household_id', householdId));
+    await cleanup('recipe_families', () => admin.from('recipe_families').delete().eq('household_id', householdId));
     await cleanup('recipes', () => admin.from('recipes').delete().eq('household_id', householdId));
     await cleanup('app_grants', () => admin.from('app_grants').delete().eq('household_id', householdId).eq('user_id', userId));
     await cleanup('household_members', () => admin.from('household_members').delete().eq('household_id', householdId).eq('user_id', userId));
@@ -183,7 +185,7 @@ try {
   }
   if (userId) await cleanup('auth user', () => admin.auth.admin.deleteUser(userId));
 
-  for (const table of ['write_receipts', 'cooking_notes', 'recipe_versions', 'recipes', 'app_grants', 'household_members']) {
+  for (const table of ['recipe_translations', 'write_receipts', 'cooking_notes', 'recipe_versions', 'recipe_families', 'recipes', 'app_grants', 'household_members']) {
     try {
       const result = await admin.from(table).select('*', { count: 'exact', head: true }).eq('household_id', householdId);
       checked(result, `Verify ${table} cleanup`);

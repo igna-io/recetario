@@ -7,7 +7,7 @@ export async function GET(request: Request) {
   return apiResponse(async () => {
     const actor = await requireActor(request);
     const params = new URL(request.url).searchParams;
-    return searchRecipes(searchSchema.parse({ query: params.get('query') || undefined, tag: params.get('tag') || undefined, cursor: params.has('cursor') ? Number(params.get('cursor')) : undefined }), actor);
+    return searchRecipes(searchSchema.parse({ query: params.get('query') || undefined, tag: params.get('tag') || undefined, cursor: params.has('cursor') ? Number(params.get('cursor')) : undefined, locale: params.get('locale') || undefined, groupByDish: params.has('groupByDish') ? params.get('groupByDish') === 'true' ? true : params.get('groupByDish') === 'false' ? false : params.get('groupByDish') : undefined }), actor);
   });
 }
 export async function POST(request: Request) {
